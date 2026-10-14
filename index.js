@@ -1,6 +1,9 @@
 // STUPIDS (Verse) sales notification bot
-// Watches the collection contract on Ethereum and sends an email with the price for every secondary sale.
+// Watches the collection contracts on Ethereum and sends an email with the price for every sale:
+//  - secondary sales of every collection,
+//  - for collections sold by auction (primary: true), also the first sale (the NFT being minted).
 // Transfers without a payment (an owner moving the NFT to another wallet) are not sales and are not reported.
+// Auction BIDS are not on Ethereum (Verse keeps them in its own system), so they cannot be reported.
 
 require('dotenv').config();
 const fs = require('fs');
@@ -9,8 +12,24 @@ const { ethers } = require('ethers');
 const nodemailer = require('nodemailer');
 
 // ---------- Settings ----------
-const CONTRACT = (process.env.CONTRACT || '0x00c2d197bc6a99c916b0b6bc405c23186ede7f1b').toLowerCase();
-const COLLECTION_NAME = process.env.COLLECTION_NAME || 'STUPIDS';
+// Collections to watch. The first one keeps the old single-collection settings (CONTRACT, COLLECTION_NAME,
+// SALES_URL) so existing Railway variables still work.
+const COLLECTIONS = [
+  {
+    contract: process.env.CONTRACT || '0x00c2d197bc6a99c916b0b6bc405c23186ede7f1b',
+    name: process.env.COLLECTION_NAME || 'STUPIDS',
+    url: process.env.SALES_URL || 'https://verse.works/series/stupids-by-demon-ego/activity',
+    primary: false, // sold out: only secondary sales
+  },
+  {
+    contract: process.env.REDUX_CONTRACT || '0x96ba5309724a41F2570f1174DBa8B5f7d070b2E4',
+    name: process.env.REDUX_NAME || 'STUPIDS Redux',
+    url: process.env.REDUX_SALES_URL || 'https://verse.works/series/stupids-redux-by-demon-ego',
+    primary: true,  // sold by auction on Verse: the mint to the winner is reported too
+  },
+].map((c) => ({ ...c, contract: c.contract.toLowerCase() }));
+const byContract = new Map(COLLECTIONS.map((c) => [c.contract, c]));
+const COLLECTION_NAME = COLLECTIONS[0].name;
 const RPC_URL = process.env.RPC_URL || 'https://ethereum-rpc.publicnode.com';
 const POLL_MS = Number(process.env.POLL_SECONDS || 60) * 1000;
 const CONFIRMATIONS = 2;          // skip blocks that may still be reorganized
@@ -81,8 +100,6 @@ const state = loadState();
 const short = (a) => `${a.slice(0, 6)}…${a.slice(-4)}`;
 const lc = (a) => (a || '').toLowerCase();
 const WETH = '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2';
-// The same link in every email: the collection's activity (sales) page on Verse
-const SALES_URL = process.env.SALES_URL || 'https://verse.works/series/stupids-by-demon-ego/activity';
 const addrLink = (a) => `https://etherscan.io/address/${a}`;
 
 const erc20 = new ethers.Interface([
@@ -109,7 +126,10 @@ const fmt = (wei, decimals) => {
 //  - ETH: the transaction value when the payer sent it. WETH etc.: token transfers out of the payer.
 //  - Several NFTs in one transaction (sweep): the total is divided by the number of NFTs.
 // No payment and the seller sent the transaction: not a sale but a wallet transfer -> null.
+// A mint (seller = 0x0) is the first sale; without an on-chain payment it was paid on Verse.
 async function salePrice(log, seller, buyer) {
+  const contract = lc(log.address);
+  const mint = lc(seller) === ZERO;
   const [tx, receipt] = await Promise.all([
     provider.getTransaction(log.transactionHash),
     provider.getTransactionReceipt(log.transactionHash),
@@ -122,8 +142,9 @@ async function salePrice(log, seller, buyer) {
   let items = 0;
   for (const l of receipt.logs) {
     if (l.topics[0] !== TRANSFER_TOPIC) continue;
-    if (lc(l.address) === CONTRACT) {
-      if (l.topics.length === 4 && lc(ethers.dataSlice(l.topics[1], 12)) !== ZERO) items++;
+    if (lc(l.address) === contract) {
+      // count the NFTs of the same kind (mints or transfers) moved in this transaction
+      if (l.topics.length === 4 && (lc(ethers.dataSlice(l.topics[1], 12)) === ZERO) === mint) items++;
       continue;
     }
     if (l.topics.length !== 3) continue; // ERC20: from/to indexed, amount in data
@@ -133,6 +154,7 @@ async function salePrice(log, seller, buyer) {
   }
 
   if (!totals.size) {
+    if (mint) return { text: 'not on-chain (paid on Verse)', unknown: true, ethWei: 0n, others: {} };
     if (sender === lc(seller)) return null; // the owner moved the NFT to another wallet
     return { text: 'unknown (paid off-chain)', unknown: true, ethWei: 0n, others: {} };
   }
@@ -190,41 +212,44 @@ function scale(others, k) {
 // ---------- Notification ----------
 async function sendSale(e) {
   // No NFT name: the on-chain token ID does not match the number in the NFT's name on Verse
-  const link = SALES_URL;
+  const c = e.collection;
+  const link = c.url;
+  const primary = !!e.primary;
   const usd = await ethUsd();
   const eth = ethNum(e.ethWei || 0n);
   const share = ROYALTY_PCT / 100;
   const priceLine = e.price + (usd && eth ? ` (≈ ${fmtUsd(eth * usd)})` : '');
   // Your share of THIS sale only (no running totals)
   const shareLine = e.unknown ? 'unknown (paid off-chain)' : amountLine(eth * share, scale(e.others || {}, share), usd);
-  const subject = `${e.test ? '[TEST] ' : ''}${COLLECTION_NAME} Collection Piece Sold For ${e.price}`;
+  const subject = `${e.test ? '[TEST] ' : ''}${c.name} Collection Piece Sold ` +
+    (primary ? (e.unknown ? 'at Auction' : `at Auction For ${e.price}`) : `For ${e.price}`);
+  const kind = primary ? 'Sold at auction (first sale)' : 'Sold on secondary';
   const row = (label, value) =>
     `<tr><td style="color:#666;padding:4px 16px 4px 0;white-space:nowrap">${label}</td><td style="padding:4px 0">${value}</td></tr>`;
   const html = `
     <div style="font-family:Arial,sans-serif;max-width:520px">
-      <h2 style="margin:0">${COLLECTION_NAME}</h2>
-      <div style="color:#666;margin:2px 0 14px">Sold on secondary</div>
+      <h2 style="margin:0">${c.name}</h2>
+      <div style="color:#666;margin:2px 0 14px">${kind}</div>
       ${e.test ? '<div style="color:#b45309;margin:0 0 14px">Test email: example price and addresses, not a real sale.</div>' : ''}
       <table style="font-size:14px;border-collapse:collapse">
         ${row('Sale Price:', `<b>${priceLine}</b>`)}
         ${row('Buyer:', `<a href="${addrLink(e.to)}" style="font-family:monospace">${short(e.to)}</a>`)}
-        ${row('Seller:', `<a href="${addrLink(e.from)}" style="font-family:monospace">${short(e.from)}</a>`)}
+        ${primary ? '' : row('Seller:', `<a href="${addrLink(e.from)}" style="font-family:monospace">${short(e.from)}</a>`)}
         ${row('Link:', `<a href="${link}">${link}</a>`)}
-        <tr><td colspan="2" style="padding:8px 0 0"></td></tr>
-        ${row(`Your ${ROYALTY_PCT}% share:`, `<b>${shareLine}</b>`)}
+        ${primary ? '' : `<tr><td colspan="2" style="padding:8px 0 0"></td></tr>
+        ${row(`Your ${ROYALTY_PCT}% share:`, `<b>${shareLine}</b>`)}`}
       </table>
     </div>`;
   const text = [
-    COLLECTION_NAME,
-    'Sold on secondary',
+    c.name,
+    kind,
     ...(e.test ? ['Test email: example price and addresses, not a real sale.'] : []),
     '',
     `Sale Price: ${priceLine}`,
     `Buyer: ${short(e.to)}`,
-    `Seller: ${short(e.from)}`,
+    ...(primary ? [] : [`Seller: ${short(e.from)}`]),
     `Link: ${link}`,
-    '',
-    `Your ${ROYALTY_PCT}% share: ${shareLine}`,
+    ...(primary ? [] : ['', `Your ${ROYALTY_PCT}% share: ${shareLine}`]),
   ].join('\n');
   await deliver({ subject, text, html });
   console.log(`Email sent: ${subject}`);
@@ -245,18 +270,21 @@ async function poll() {
   let from = state.lastBlock + 1;
   while (from <= safe) {
     const to = Math.min(from + MAX_RANGE - 1, safe);
-    const logs = await provider.getLogs({ address: CONTRACT, topics: [TRANSFER_TOPIC], fromBlock: from, toBlock: to });
+    const logs = await provider.getLogs({ address: COLLECTIONS.map((c) => c.contract), topics: [TRANSFER_TOPIC], fromBlock: from, toBlock: to });
 
     for (const log of logs) {
       const key = `${log.transactionHash}:${log.index}`;
       if (state.sent.includes(key)) continue;
       const parsed = iface.parseLog(log);
-      if (!parsed || lc(parsed.args.from) === ZERO) continue; // mints are not reported (secondary sales only)
+      const collection = byContract.get(lc(log.address));
+      if (!parsed || !collection) continue;
+      const mint = lc(parsed.args.from) === ZERO;
+      if (mint && !collection.primary) continue; // sold-out collection: secondary sales only
       const price = await salePrice(log, parsed.args.from, parsed.args.to);
       if (price) {
         // a failed email throws, so the block is retried; emails already sent are not repeated
-        await sendSale({ from: parsed.args.from, to: parsed.args.to, price: price.text, ethWei: price.ethWei,
-                         others: price.others, unknown: price.unknown });
+        await sendSale({ collection, primary: mint, from: parsed.args.from, to: parsed.args.to, price: price.text,
+                         ethWei: price.ethWei, others: price.others, unknown: price.unknown });
       } else {
         console.log(`Not a sale (wallet transfer), skipped: #${parsed.args.tokenId} ${log.transactionHash}`);
       }
@@ -270,21 +298,22 @@ async function poll() {
 }
 
 async function main() {
-  console.log(`${COLLECTION_NAME} bot running — contract ${CONTRACT}, checking every ${POLL_MS / 1000} s.`);
+  for (const c of COLLECTIONS) {
+    console.log(`Watching ${c.name} (${c.contract})${c.primary ? ' — auction sales + secondary' : ' — secondary sales'}`);
+  }
+  console.log(`Checking every ${POLL_MS / 1000} s.`);
 
   console.log(`Email via ${RESEND_API_KEY ? 'Resend' : 'Gmail SMTP'} → ${MAIL_TO}`);
 
   if ((process.env.TEST_MAIL || '').trim().toLowerCase() === 'true') {
-    // Sample sale email in the real format (example price and addresses, real NFT name and link)
+    // Sample emails in the real format (example price and addresses): a secondary sale of the first
+    // collection and an auction sale of each auction collection
     try {
-      await sendSale({
-        test: true,
-        from: '0x1111111111111111111111111111111111111111',
-        to: '0x2222222222222222222222222222222222222222',
-        price: '0.05 ETH',
-        ethWei: ethers.parseEther('0.05'),
-      });
-      console.log('Test email sent.');
+      const sample = { test: true, from: '0x1111111111111111111111111111111111111111',
+                       to: '0x2222222222222222222222222222222222222222', price: '0.05 ETH', ethWei: ethers.parseEther('0.05') };
+      await sendSale({ ...sample, collection: COLLECTIONS[0] });
+      for (const c of COLLECTIONS.filter((x) => x.primary)) await sendSale({ ...sample, collection: c, primary: true, from: ZERO });
+      console.log('Test emails sent.');
     } catch (err) {
       console.error('Test email failed:', err.message);
     }

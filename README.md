@@ -1,9 +1,17 @@
 # STUPIDS sales notification bot
 
-Watches the STUPIDS collection contract on Ethereum (`0x00c2…7f1b`) and sends an email for every
-**secondary sale**, with the sale price.
+Watches the STUPIDS collections on Ethereum and sends an email for every sale, with the price:
 
-Example email:
+| Collection | Contract | Emails |
+|---|---|---|
+| STUPIDS | `0x00c2…7f1b` | secondary sales |
+| STUPIDS Redux | `0x96ba…b2E4` | auction sales (first sale) + secondary sales |
+
+**Auction bids are not reported.** Verse keeps bids in its own system, not on Ethereum, so the bot cannot see
+them. Use Verse's own notifications for bids. An auction sale appears on-chain only when the NFT is minted
+to the winner; if the winner paid on Verse (for example, by card), the price shows as "not on-chain".
+
+Example email (secondary sale):
 
 ```
 Subject: STUPIDS Collection Piece Sold For 0.05 ETH
@@ -19,7 +27,7 @@ Link: https://verse.works/series/stupids-by-demon-ego/activity
 Your 10% share: 0.005 ETH (≈ $15)
 ```
 
-- **Your share** is `ROYALTY_PCT` (10% by default) of this sale's price, shown at the bottom. It is a
+- **Your share** is `ROYALTY_PCT` (10% by default) of a secondary sale's price, shown at the bottom. It is a
   calculation, not what you were actually paid: some marketplaces do not enforce creator royalties.
 - **USD** values use the current ETH price from the Chainlink ETH/USD price feed on Ethereum (no API key).
 - **Price** is read from the transaction itself. It can be ETH bought on a marketplace, an accepted
