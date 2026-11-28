@@ -344,4 +344,3 @@ async function main() {
 if (require.main === module) main();
 
 module.exports = { salePrice, sendSale, poll, _provider: provider, _state: state };
-```
