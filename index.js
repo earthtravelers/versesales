@@ -1,6 +1,3 @@
-Aşağıdaki kod, **STUPIDBANDS** eklenmiş `index.js` dosyasının tamamı. [GitHub’daki `index.js` editöründe](https://github.com/earthtravelers/versesales/edit/main/index.js) mevcut içeriğin tamamını seç, bu kodu yapıştır ve **Commit changes…** ile kaydet. Sözdizimi kontrolü geçti. Railway’e henüz dağıtılmadı.
-
-```js
 // STUPIDS (Verse) sales notification bot
 // Watches the collection contracts on Ethereum and sends an email with the price for every sale:
 //  - secondary sales of every collection,
