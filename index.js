@@ -1,8 +1,11 @@
+Aşağıdaki kod, **STUPIDBANDS** eklenmiş `index.js` dosyasının tamamı. [GitHub’daki `index.js` editöründe](https://github.com/earthtravelers/versesales/edit/main/index.js) mevcut içeriğin tamamını seç, bu kodu yapıştır ve **Commit changes…** ile kaydet. Sözdizimi kontrolü geçti. Railway’e henüz dağıtılmadı.
+
+```js
 // STUPIDS (Verse) sales notification bot
 // Watches the collection contracts on Ethereum and sends an email with the price for every sale:
 //  - secondary sales of every collection,
-//  - for collections sold by auction (primary: true), also the first sale (the NFT being minted).
-// Transfers without a payment (an owner moving the NFT to another wallet) are not sales and are not reported.
+//  - for collections with primary: true, also the first sale (the NFT being minted).
+// Transfers without a payment (an owner moving an NFT to another wallet) are not sales and are not reported.
 // Auction BIDS are not on Ethereum (Verse keeps them in its own system), so they cannot be reported.
 
 require('dotenv').config();
@@ -26,6 +29,13 @@ const COLLECTIONS = [
     name: process.env.REDUX_NAME || 'STUPIDS Redux',
     url: process.env.REDUX_SALES_URL || 'https://verse.works/series/stupids-redux-by-demon-ego',
     primary: true,  // sold by auction on Verse: the mint to the winner is reported too
+  },
+  {
+    contract: '0x5e17930a9ccbcf73aa4d8def5fb5cb60c5660611',
+    name: 'STUPIDBANDS',
+    url: 'https://verse.works/series/stupidbands-by-demon-ego',
+    primary: true,
+    fixedPrice: true,
   },
 ].map((c) => ({ ...c, contract: c.contract.toLowerCase() }));
 const byContract = new Map(COLLECTIONS.map((c) => [c.contract, c]));
@@ -222,8 +232,13 @@ async function sendSale(e) {
   // Your share of THIS sale only (no running totals)
   const shareLine = e.unknown ? 'unknown (paid off-chain)' : amountLine(eth * share, scale(e.others || {}, share), usd);
   const subject = `${e.test ? '[TEST] ' : ''}${c.name} Collection Piece Sold ` +
-    (primary ? (e.unknown ? 'at Auction' : `at Auction For ${e.price}`) : `For ${e.price}`);
-  const kind = primary ? 'Sold at auction (first sale)' : 'Sold on secondary';
+    (primary && !c.fixedPrice
+      ? (e.unknown ? 'at Auction' : `at Auction For ${e.price}`)
+      : `For ${e.price}`);
+  let kind = 'Sold on secondary';
+  if (primary) {
+    kind = c.fixedPrice ? 'Sold at fixed price (first sale)' : 'Sold at auction (first sale)';
+  }
   const row = (label, value) =>
     `<tr><td style="color:#666;padding:4px 16px 4px 0;white-space:nowrap">${label}</td><td style="padding:4px 0">${value}</td></tr>`;
   const html = `
@@ -299,7 +314,7 @@ async function poll() {
 
 async function main() {
   for (const c of COLLECTIONS) {
-    console.log(`Watching ${c.name} (${c.contract})${c.primary ? ' — auction sales + secondary' : ' — secondary sales'}`);
+    console.log(`Watching ${c.name} (${c.contract})${c.fixedPrice ? ' — fixed-price first sales + secondary' : c.primary ? ' — auction sales + secondary' : ' — secondary sales'}`);
   }
   console.log(`Checking every ${POLL_MS / 1000} s.`);
 
@@ -307,7 +322,7 @@ async function main() {
 
   if ((process.env.TEST_MAIL || '').trim().toLowerCase() === 'true') {
     // Sample emails in the real format (example price and addresses): a secondary sale of the first
-    // collection and an auction sale of each auction collection
+    // collection and a first sale of each collection with primary enabled
     try {
       const sample = { test: true, from: '0x1111111111111111111111111111111111111111',
                        to: '0x2222222222222222222222222222222222222222', price: '0.05 ETH', ethWei: ethers.parseEther('0.05') };
@@ -332,3 +347,4 @@ async function main() {
 if (require.main === module) main();
 
 module.exports = { salePrice, sendSale, poll, _provider: provider, _state: state };
+```
